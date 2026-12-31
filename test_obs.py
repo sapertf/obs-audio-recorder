@@ -6,6 +6,11 @@ import sys
 sys.stdout.reconfigure(encoding='utf-8')
 lab=Path(__file__).resolve().parent/'lab'
 app=lab/'portable'
+if not app.is_dir() or lab.is_junction() or lab.is_symlink() or app.is_junction() or app.is_symlink():
+    sys.exit('Expected a disposable local copy of OBS in lab/portable (Python 3.12+)')
+if any(p.is_symlink() or p.is_junction() or (p.is_file() and p.stat().st_nlink>1)
+       for p in app.rglob('*')):
+    sys.exit('Only real copies are safe for destructive integration testing')
 cfg=app/'config/obs-studio'
 out=lab/('測試 '+str(time.time_ns()))
 out.mkdir(parents=True)
@@ -26,7 +31,21 @@ if baseline:
     if (plugins/'audio-take.dll').exists():
         (plugins/'audio-take.dll').replace(plugins/'audio-take.off')
 else:
-    shutil.copy2(lab.parent/'build/audio-take.dll',plugins/'audio-take.dll')
+    (app/'portable_mode.txt').touch()
+    setup=lab.parent/'build/obs-audio-recorder-setup.exe'
+    plugin=plugins/'audio-take.dll'
+    backups=set(plugins.glob('audio-take.*.bak'))
+    for i in range(3):
+        if i==1:
+            old=lab.parent/'build/audio-take-v5.dll'
+            previous=old.read_bytes() if old.is_file() else b'test upgrade fixture'
+            plugin.write_bytes(previous)
+        subprocess.run([str(setup),'--portable',str(app),'--quiet'],check=True,timeout=10)
+        assert (plugins/'audio-take.dll').read_bytes()==(lab.parent/'build/audio-take.dll').read_bytes()
+        if i==0: backups=set(plugins.glob('audio-take.*.bak'))
+        if i>=1:
+            new=set(plugins.glob('audio-take.*.bak'))-backups
+            assert len(new)==1 and next(iter(new)).read_bytes()==previous
     shutil.copy2(lab.parent/'build/zz-audio-test.dll',plugins/'zz-audio-test.dll')
     os.environ['AUDIO_TAKE_TEST_DIR']=str(lab)
 (app/'portable_mode.txt').touch()
@@ -48,10 +67,11 @@ SysTrayEnabled=false
 '''
 write('global.ini',settings)
 write('user.ini',settings)
-write('basic/profiles/Test/basic.ini','''[General]
+rate=44100 if '--44100' in sys.argv else 48000
+write('basic/profiles/Test/basic.ini',f'''[General]
 Name=Test
 [Audio]
-SampleRate=48000
+SampleRate={rate}
 ChannelSetup=Stereo
 [Video]
 BaseCX=320
@@ -79,9 +99,9 @@ sources=[]
 for i,freq in enumerate([440,1700],1):
     path=lab/f'tone{i}.wav'
     with wave.open(str(path),'wb') as a:
-        a.setparams((2,2,48000,0,'NONE','NONE'))
-        x=np.arange(48000*60)
-        a.writeframes(np.repeat(np.rint(8192*np.sin(x*(freq*2*np.pi/48000))).astype('<i2'),2).tobytes())
+        a.setparams((2,2,rate,0,'NONE','NONE'))
+        x=np.arange(rate*60)
+        a.writeframes(np.repeat(np.rint(8192*np.sin(x*(freq*2*np.pi/rate))).astype('<i2'),2).tobytes())
     filters=[source('Attenuate','gain_filter',settings={'db':-6.0},enabled=True)] if i==1 else []
     s=source(f'Tone{i}','ffmpeg_source',settings=dict(local_file=path.as_posix(),is_local_file=True,looping=True),mixers=1|(1<<i),volume=1.0,muted=False,filters=filters)
     sources.append(s)
@@ -130,48 +150,21 @@ finally:
         proc.terminate() # only this isolated test child
         proc.wait()
 
-def mp3samples(p):
-    dll=Path(os.environ['ProgramFiles'])/'Audacity/mpg123.dll'
-    d=c.CDLL(str(dll))
-    assert d.mpg123_init()==0
-    d.mpg123_new.restype=c.c_void_p
-    ctx=c.c_void_p(d.mpg123_new(None,None))
-    data=p.read_bytes()
-    assert ctx and d.mpg123_open_feed(ctx)==0
-    assert d.mpg123_feed(ctx,data,len(data))==0
-    n=c.c_size_t()
-    buf=c.create_string_buffer(65536)
-    pcm=bytearray()
-    while True:
-        code=d.mpg123_read(ctx,buf,len(buf),c.byref(n))
-        pcm+=buf.raw[:n.value]
-        if code==-11:
-            hz=c.c_long(); channels=c.c_int(); enc=c.c_int()
-            assert d.mpg123_getformat(ctx,c.byref(hz),c.byref(channels),c.byref(enc))==0
-            assert (hz.value,channels.value,enc.value)==(48000,2,208)
-        elif code in (-10,-12): break
-        else: assert code==0,code
-    d.mpg123_delete(ctx)
-    return np.frombuffer(pcm,dtype='<i2').astype(float)/32768
+import soundfile as sf
+def decode(p):
+    x,hz=sf.read(str(p),always_2d=True)
+    assert hz==rate and x.shape[1]==2
+    return x.reshape(-1)
 def flacsamples(p,bits):
     header=p.read_bytes()[:42]
     assert header[:4]==b'fLaC'
     descriptor=int.from_bytes(header[18:26],'big')
-    assert (descriptor>>44,1+((descriptor>>41)&7),1+((descriptor>>36)&31))==(48000,2,bits)
+    assert (descriptor>>44,1+((descriptor>>41)&7),1+((descriptor>>36)&31))==(rate,2,bits)
     count=descriptor&((1<<36)-1)
-    assert 0<count<48000*5
-    class Info(c.Structure):
-        _fields_=[('frames',c.c_int64)]+[(k,c.c_int) for k in ('rate','channels','format','sections','seekable')]
-    d=c.CDLL(str(Path(os.environ['ProgramFiles'])/'Audacity/sndfile.dll'))
-    d.sf_wchar_open.restype=c.c_void_p
-    info=Info()
-    f=c.c_void_p(d.sf_wchar_open(str(p),0x10,c.byref(info)))
-    assert f and (info.frames,info.rate,info.channels)==(count,48000,2)
-    pcm=np.empty(count*2,dtype='<f4')
-    d.sf_readf_float.restype=c.c_int64
-    assert d.sf_readf_float(f,c.c_void_p(pcm.ctypes.data),c.c_int64(count))==count
-    assert d.sf_close(f)==0
-    return pcm.astype(float)
+    assert 0<count<48000*5,count
+    pcm=decode(p)
+    assert len(pcm)==2*count
+    return pcm
 expected=['wav-24','mp3-128','mp3-96','mp3-160','mp3-192','mp3-256','mp3-320','wav-16','flac-16','flac-24','wav-24']
 ok=[]
 groups={}
@@ -182,7 +175,7 @@ for p in sorted(out.iterdir()):
     assert p.suffix=='.'+codec
     if p.suffix=='.wav':
         with wave.open(str(p),'rb') as a:
-            assert a.getparams()[:3]==(2,quality//8,48000)
+            assert a.getparams()[:3]==(2,quality//8,rate)
             buf=a.readframes(a.getnframes())
             if quality==16:
                 samples=np.frombuffer(buf,dtype='<i2').astype(float)/32768
@@ -199,21 +192,21 @@ for p in sorted(out.iterdir()):
             assert data[offset]==255 and data[offset+1]&254==250
             kbps=[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320][data[offset+2]>>4]
             assert kbps==quality
-            offset+=144000*kbps//48000+((data[offset+2]>>1)&1)
+            offset+=144000*kbps//rate+((data[offset+2]>>1)&1)
         assert offset==len(data)
-        samples=mp3samples(p)
+        samples=decode(p)
     ch=samples.reshape(-1,2)
     assert len(ch)>48000 and np.max(np.abs(ch[:,0]-ch[:,1]))<.001
-    x=ch[16000:64000,0]
+    x=ch[rate//3:rate//3+rate,0]
     amps=np.abs(np.fft.rfft(x))[[440,1700]]*2/len(x)
     track=int(p.stem[-1])
     group[track]=ch[:,0]
-    print(p.name,quality,round(len(ch)/48000,3),amps,flush=True)
+    print(p.name,quality,round(len(ch)/rate,3),amps,flush=True)
     target=[.25*10**(-6/20) if track in (1,2) else 0,.25 if track in (1,3) else 0]
     if len(groups)==len(expected):
         target=[.25*10**(-12/20) if track in (1,4,6) else 0,.25 if track in (1,2,3,5,6) else 0]
     ok.append(np.allclose(amps,target,atol=.0005,rtol=.04))
-assert len(ok)==20 and all(ok) and proc.returncode==0 and len(ch)>48000*5.3,ok
+assert len(ok)==20 and all(ok) and proc.returncode==0 and len(ch)>rate*5.3,ok
 assert [len(g) for g in groups.values()]==[3,3]+[1]*8+[6]
 for (_,suffix),g in groups.items():
     if len(g)==1: continue
@@ -222,7 +215,7 @@ for (_,suffix),g in groups.items():
     print(suffix,'alignment residual',residual)
     assert residual < (.000001 if suffix=='.wav' else .003)
 raw=np.fromfile(lab/'original.raw',dtype='<f4').reshape(3,48000)
-amps=np.abs(np.fft.rfft(raw,axis=1))[:,[440,1700]]*2/48000
+amps=np.abs(np.fft.rfft(raw[:,:rate],axis=1))[:,[440,1700]]*2/rate
 print("OBS concurrent output",amps)
 assert np.allclose(amps,[[.1253,.25],[.1253,0],[0,.25]],atol=.001,rtol=.04)
 print('PASS')

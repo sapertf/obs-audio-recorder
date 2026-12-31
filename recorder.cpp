@@ -410,7 +410,7 @@ static void setup(QWidget *parent){
         blog(300,"[audio-take] Main controls ready: video=%d audio=%d",idx,column->indexOf(row));
     }else blog(200,"[audio-take] Controls unavailable; use Tools");
     changed();
-    blog(300,"[audio-take] Ready v5, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
+    blog(300,"[audio-take] Ready v6, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
          selected(),recordingMask(),int(follow->isChecked()),int(quick[0]->isEnabled()),int(independent->isChecked()),
          currentInputs().size(),preset->currentData().toString().toUtf8().constData());
 }
@@ -431,7 +431,7 @@ static void frontend(int event,void*){
 #define API extern "C" __declspec(dllexport)
 API void obs_module_set_pointer(void *m){module=m;}
 API uint32_t obs_module_ver(){return 0x1f010002;}
-API const char *obs_module_name(){return "Audio Take";}
+API const char *obs_module_name(){return "obs-audio-recorder";}
 API const char *obs_module_description(){return "純音訊錄製 MP3 / WAV / FLAC";}
 API bool obs_module_load(){
     obs_frontend_add_tools_menu_item("純音訊錄製…",showPanel,nullptr);
