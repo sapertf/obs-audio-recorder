@@ -23,7 +23,6 @@ obs_source_active
 obs_source_audio_active
 obs_source_muted
 obs_source_removed
-obs_source_get_monitoring_type
 obs_source_get_audio_mixers
 obs_source_get_volume
 obs_source_get_sync_offset

@@ -8,7 +8,7 @@
 #include <vector>
 #pragma comment(lib,"version.lib")
 namespace fs=std::filesystem;
-static constexpr auto title=L"obs-audio-recorder 6.0.0";
+static constexpr auto title=L"obs-audio-recorder 6.1.0";
 static bool quiet=false;
 static int message(const wchar_t *s,int result=1){
     if(!quiet) MessageBoxW(nullptr,s,title,result?MB_ICONWARNING:MB_ICONINFORMATION);
@@ -19,21 +19,44 @@ static fs::path folder(int id){
     if(FAILED(SHGetFolderPathW(nullptr,id,nullptr,0,s))) throw 1;
     return s;
 }
-static bool compatible(const fs::path &root){
+static int pluginResource(const fs::path &root,bool &modern){
     auto bin=root/L"bin/64bit";
-    for(auto f:{L"obs64.exe",L"avcodec-61.dll",L"avutil-59.dll",L"Qt6Widgets.dll"})
-        if(!fs::is_regular_file(bin/f)) return false;
+    for(auto f:{L"obs64.exe",L"obs.dll",L"obs-frontend-api.dll",L"Qt6Widgets.dll"})
+        if(!fs::is_regular_file(bin/f)) return 0;
     auto exe=bin/L"obs64.exe";
     DWORD ignored=0;
     auto size=GetFileVersionInfoSizeW(exe.c_str(),&ignored);
-    if(!size) return false;
+    if(!size) return 0;
     std::vector<char> data(size);
     VS_FIXEDFILEINFO *info=nullptr;
     UINT length=0;
-    return GetFileVersionInfoW(exe.c_str(),0,size,data.data()) &&
-        VerQueryValueW(data.data(),L"\\",reinterpret_cast<void**>(&info),&length) &&
-        length>=sizeof(VS_FIXEDFILEINFO) && info->dwFileVersionMS==MAKELONG(1,31) &&
-        HIWORD(info->dwFileVersionLS)==2;
+    if(!GetFileVersionInfoW(exe.c_str(),0,size,data.data()) ||
+       !VerQueryValueW(data.data(),L"\\",reinterpret_cast<void**>(&info),&length) ||
+       length<sizeof(VS_FIXEDFILEINFO)) return 0;
+    auto major=HIWORD(info->dwFileVersionMS);
+    if(major<31 || major>33 || (major==31 && LOWORD(info->dwFileVersionMS)<1)) return 0;
+    modern=major>=33;
+    // Check libobs itself. Upgrades can leave both generations of FFmpeg on disk.
+    auto obs=bin/L"obs.dll";
+    auto bytes=fs::file_size(obs);
+    if(!bytes || bytes>64*1024*1024) return 0;
+    std::string image(size_t(bytes),'\0');
+    if(!std::ifstream(obs,std::ios::binary).read(image.data(),image.size())) return 0;
+    if(image.size()<sizeof(IMAGE_DOS_HEADER)) return 0;
+    IMAGE_DOS_HEADER dos{};
+    memcpy(&dos,image.data(),sizeof(dos));
+    if(dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<0 ||
+        size_t(dos.e_lfanew)+sizeof(IMAGE_NT_HEADERS64)>image.size()) return 0;
+    IMAGE_NT_HEADERS64 nt{};
+    memcpy(&nt,image.data()+dos.e_lfanew,sizeof(nt));
+    if(nt.Signature!=IMAGE_NT_SIGNATURE || nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64 ||
+       nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC) return 0;
+    auto uses=[&](const char *dll){
+        return image.find(dll,0,strlen(dll)+1)!=std::string::npos && fs::is_regular_file(bin/dll);
+    };
+    bool ff7=uses("avcodec-61.dll") && uses("avutil-59.dll");
+    bool ff8=uses("avcodec-62.dll") && uses("avutil-60.dll");
+    return ff7==ff8?0:ff8?102:101;
 }
 static bool matches(const fs::path &path,const char*data,DWORD n){
     if(!fs::is_regular_file(path) || fs::file_size(path)!=n) return false;
@@ -51,20 +74,24 @@ static int install(){
         else if(arg==L"--obs" && i+1<__argc) root=fs::absolute(__wargv[++i]);
         else return message(L"Usage: setup.exe [--obs PATH | --portable PATH] [--quiet]");
     }
-    if(!compatible(root) || (portable && !fs::is_regular_file(root/L"portable_mode.txt")))
-        return message(L"找不到相容的 OBS Studio。請使用 Windows x64 OBS 31.1.2。\nCustom path: --obs \"D:\\obs-studio\"",2);
+    bool modern=false;
+    auto id=pluginResource(root,modern);
+    if(!id || (portable && !fs::is_regular_file(root/L"portable_mode.txt")))
+        return message(L"未找到相容的 Windows x64 OBS 31.1–33.x 或 FFmpeg 7/8。\nCustom path: --obs \"D:\\obs-studio\"",2);
     auto base=portable?root:folder(CSIDL_COMMON_APPDATA);
     auto dest=base;
-    auto sub=portable?fs::path(L"obs-plugins/64bit"):fs::path(L"obs-studio/plugins/audio-take/bin/64bit");
+    fs::path sub=portable?L"plugins/audio-take":L"obs-studio/plugins/audio-take";
+    if(!modern) sub=portable?fs::path(L"obs-plugins/64bit"):sub/L"bin/64bit";
     for(const auto &part:sub){
         dest/=part;
         fs::create_directory(dest);
         if(GetFileAttributesW(dest.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)
             return message(L"安裝路徑含有連結，請改用手動安裝。",3);
     }
-    if(!portable) fs::create_directory(dest.parent_path().parent_path()/L"data");
+    if(modern) fs::create_directory(dest/L"data");
+    else if(!portable) fs::create_directory(dest.parent_path().parent_path()/L"data");
     auto file=dest/L"audio-take.dll";
-    auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(101),RT_RCDATA);
+    auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(id),RT_RCDATA);
     auto n=SizeofResource(nullptr,resource);
     auto data=static_cast<const char*>(LockResource(LoadResource(nullptr,resource)));
     if(!data || n<2 || data[0]!='M' || data[1]!='Z') return message(L"安裝檔損壞。",4);

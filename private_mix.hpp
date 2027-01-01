@@ -14,7 +14,6 @@ bool obs_source_active(const void*);
 bool obs_source_audio_active(const void*);
 bool obs_source_muted(const void*);
 bool obs_source_removed(const void*);
-int obs_source_get_monitoring_type(const void*);
 uint32_t obs_source_get_audio_mixers(const void*);
 float obs_source_get_volume(const void*);
 int64_t obs_source_get_sync_offset(const void*);
@@ -31,6 +30,17 @@ struct SourceRoute {
     int offset=0,pan=0;
     bool mono=false,muted=false;
 };
+inline unsigned sourceTracks(void *source){
+    // OBS 33 separates monitoring from output. In 31/32 "monitor only"
+    // suppresses output even if the mixer mask still contains checked tracks.
+    using MonitorType=int(*)(const void*);
+    static const auto legacy=[]()->MonitorType{
+        auto obs=GetModuleHandleW(L"obs.dll");
+        if(!obs || GetProcAddress(obs,"obs_source_get_monitoring_enabled")) return nullptr;
+        return reinterpret_cast<MonitorType>(GetProcAddress(obs,"obs_source_get_monitoring_type"));
+    }();
+    return legacy && legacy(source)==1 ? 0u : obs_source_get_audio_mixers(source)&63u;
+}
 inline std::vector<SourceRoute> currentInputs(){
     std::vector<SourceRoute> list;
     obs_enum_sources([](void *p,void *s){
@@ -40,7 +50,7 @@ inline std::vector<SourceRoute> currentInputs(){
         r.uuid=obs_source_get_uuid(s);
         r.name=obs_source_get_name(s);
         r.muted=obs_source_muted(s);
-        r.tracks=obs_source_get_monitoring_type(s)==1 ? 0 : obs_source_get_audio_mixers(s)&63;
+        r.tracks=sourceTracks(s);
         float volume=obs_source_get_volume(s);
         r.db=volume>0?std::clamp(20.*std::log10(double(volume)),-96.,26.):-96.;
         r.offset=std::clamp(int(obs_source_get_sync_offset(s)/1000000),-1000,2000);

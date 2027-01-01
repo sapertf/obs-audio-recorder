@@ -410,7 +410,7 @@ static void setup(QWidget *parent){
         blog(300,"[audio-take] Main controls ready: video=%d audio=%d",idx,column->indexOf(row));
     }else blog(200,"[audio-take] Controls unavailable; use Tools");
     changed();
-    blog(300,"[audio-take] Ready v6, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
+    blog(300,"[audio-take] Ready v6.1, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
          selected(),recordingMask(),int(follow->isChecked()),int(quick[0]->isEnabled()),int(independent->isChecked()),
          currentInputs().size(),preset->currentData().toString().toUtf8().constData());
 }

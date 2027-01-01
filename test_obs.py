@@ -1,16 +1,28 @@
-"""Integration test for the built DLL in a disposable copy of OBS 31.1.2."""
+"""Integration test for the built plugin in a disposable copy of OBS."""
 import ctypes as c, ctypes.wintypes as w, json, os, shutil, time, uuid, wave, subprocess
 from pathlib import Path
 import numpy as np
-import sys
+import argparse, sys, tempfile
 sys.stdout.reconfigure(encoding='utf-8')
-lab=Path(__file__).resolve().parent/'lab'
-app=lab/'portable'
+root=Path(__file__).resolve().parent
+lab=root/'lab'
+parser=argparse.ArgumentParser()
+parser.add_argument('--obs',choices=['31.1.2','32.0.4','32.1.2','32.2.2','33.0.3','33.1.0'],default='31.1.2')
+parser.add_argument('--44100',action='store_true',dest='low_rate')
+parser.add_argument('--installer-only',action='store_true')
+parser.add_argument('--baseline',action='store_true')
+args=parser.parse_args()
+version=args.obs
+modern=version.startswith('33.')
+app=lab/('portable' if version=='31.1.2' else 'obs-'+version)
 if not app.is_dir() or lab.is_junction() or lab.is_symlink() or app.is_junction() or app.is_symlink():
-    sys.exit('Expected a disposable local copy of OBS in lab/portable (Python 3.12+)')
+    sys.exit(f'Expected a disposable local copy of OBS in {app} (Python 3.12+)')
 if any(p.is_symlink() or p.is_junction() or (p.is_file() and p.stat().st_nlink>1)
        for p in app.rglob('*')):
     sys.exit('Only real copies are safe for destructive integration testing')
+lab=lab/('results-'+version)
+if lab.is_symlink() or lab.is_junction():
+    sys.exit('Unsafe test output directory')
 cfg=app/'config/obs-studio'
 out=lab/('測試 '+str(time.time_ns()))
 out.mkdir(parents=True)
@@ -19,34 +31,60 @@ def write(rel,s,enc='utf-8'):
     p.parent.mkdir(parents=True,exist_ok=True)
     p.write_text(s,encoding=enc)
 
-plugins=app/'obs-plugins/64bit'
+plugins=app/('plugins/audio-take' if modern else 'obs-plugins/64bit')
+driver=app/'plugins/zz-audio-test' if modern else plugins
+if not args.baseline or args.installer_only:
+    setup=root/'build/obs-audio-recorder-setup.exe'
+    plugin=plugins/'audio-take.dll'
+    ff8=version in {'32.2.2','33.0.3','33.1.0'}
+    expected_dll='audio-take-ff8.dll' if ff8 else 'audio-take.dll'
+    expected_bytes=(root/'build'/expected_dll).read_bytes()
+    # Model an update leaving stale libraries behind. Never launch this stub.
+    with tempfile.TemporaryDirectory(dir=lab) as tmp:
+        stub=Path(tmp)
+        binary=stub/'bin/64bit'
+        binary.mkdir(parents=True)
+        (stub/'portable_mode.txt').touch()
+        for name in ('obs64.exe','obs.dll'):
+            shutil.copyfile(app/'bin/64bit'/name,binary/name)
+        for name in ('Qt6Widgets.dll','obs-frontend-api.dll','avcodec-61.dll','avcodec-62.dll','avutil-59.dll','avutil-60.dll'):
+            (binary/name).touch()
+        command=[str(setup),'--portable',tmp,'--quiet']
+        subprocess.run(command,check=True,timeout=10)
+        installed=stub/plugin.relative_to(app)
+        assert installed.read_bytes()==expected_bytes
+        (binary/('avcodec-62.dll' if ff8 else 'avcodec-61.dll')).unlink()
+        assert subprocess.run(command,timeout=10).returncode==2
+        assert installed.read_bytes()==expected_bytes
+    if args.installer_only:
+        print('PASS',version,'stale and missing codec libraries')
+        sys.exit(0)
+if modern:
+    (driver/'data').mkdir(parents=True,exist_ok=True)
 assert (app/'bin/64bit/obs64.exe').is_file() and not app.is_symlink()
-for p in plugins.glob('*.dll'):
+for p in (() if modern else plugins.glob('*.dll')):
     if p.stem not in {'obs-ffmpeg','obs-filters','obs-outputs','obs-transitions','obs-x264','rtmp-services','image-source','audio-take','zz-audio-test'}:
         p.rename(p.with_suffix('.off'))
-baseline='--baseline' in sys.argv
+baseline=args.baseline
 if baseline:
-    if (plugins/'zz-audio-test.dll').exists():
-        (plugins/'zz-audio-test.dll').replace(plugins/'zz-audio-test.off')
+    if (driver/'zz-audio-test.dll').exists():
+        (driver/'zz-audio-test.dll').replace(driver/'zz-audio-test.off')
     if (plugins/'audio-take.dll').exists():
         (plugins/'audio-take.dll').replace(plugins/'audio-take.off')
 else:
     (app/'portable_mode.txt').touch()
-    setup=lab.parent/'build/obs-audio-recorder-setup.exe'
-    plugin=plugins/'audio-take.dll'
-    backups=set(plugins.glob('audio-take.*.bak'))
     for i in range(3):
         if i==1:
-            old=lab.parent/'build/audio-take-v5.dll'
+            old=root/'build/audio-take-v5.dll'
             previous=old.read_bytes() if old.is_file() else b'test upgrade fixture'
             plugin.write_bytes(previous)
         subprocess.run([str(setup),'--portable',str(app),'--quiet'],check=True,timeout=10)
-        assert (plugins/'audio-take.dll').read_bytes()==(lab.parent/'build/audio-take.dll').read_bytes()
+        assert plugin.read_bytes()==expected_bytes
         if i==0: backups=set(plugins.glob('audio-take.*.bak'))
         if i>=1:
             new=set(plugins.glob('audio-take.*.bak'))-backups
             assert len(new)==1 and next(iter(new)).read_bytes()==previous
-    shutil.copy2(lab.parent/'build/zz-audio-test.dll',plugins/'zz-audio-test.dll')
+    shutil.copy2(root/'build/zz-audio-test.dll',driver/'zz-audio-test.dll')
     os.environ['AUDIO_TAKE_TEST_DIR']=str(lab)
 (app/'portable_mode.txt').touch()
 settings='''[General]
@@ -67,7 +105,7 @@ SysTrayEnabled=false
 '''
 write('global.ini',settings)
 write('user.ini',settings)
-rate=44100 if '--44100' in sys.argv else 48000
+rate=44100 if args.low_rate else 48000
 write('basic/profiles/Test/basic.ini',f'''[General]
 Name=Test
 [Audio]
@@ -134,7 +172,7 @@ try:
     for _ in range(90):
         if not baseline: break
         wins=windows(proc.pid)
-        if baseline and any(x.startswith("OBS 31.") for x in wins):
+        if baseline and any(x.startswith("OBS "+version) for x in wins):
             time.sleep(3)
             assert '純音訊錄製' not in windows(proc.pid)
             sys.exit(0)
@@ -142,7 +180,7 @@ try:
         time.sleep(.2)
 finally:
     for title,win in windows(proc.pid).items():
-        if title.startswith('OBS ') and '31.1.2' in title:
+        if title.startswith('OBS ') and version in title:
             u.PostMessageW(win,0x10,0,0)
     try: print('exit',proc.wait(6),flush=True)
     except subprocess.TimeoutExpired:

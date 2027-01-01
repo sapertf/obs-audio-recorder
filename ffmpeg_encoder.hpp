@@ -1,5 +1,5 @@
 #pragma once
-// OBS 31.1.2 for Windows ships FFmpeg 7.1. Link only to the host's libraries.
+// Each build uses matching FFmpeg headers and links only to the host's libraries.
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/frame.h>
