@@ -47,7 +47,7 @@ if not args.baseline or args.installer_only:
         (stub/'portable_mode.txt').touch()
         for name in ('obs64.exe','obs.dll'):
             shutil.copyfile(app/'bin/64bit'/name,binary/name)
-        for name in ('Qt6Widgets.dll','obs-frontend-api.dll','avcodec-61.dll','avcodec-62.dll','avutil-59.dll','avutil-60.dll'):
+        for name in ('Qt6Widgets.dll','avformat-61.dll','avformat-62.dll','obs-frontend-api.dll','avcodec-61.dll','avcodec-62.dll','avutil-59.dll','avutil-60.dll'):
             (binary/name).touch()
         command=[str(setup),'--portable',tmp,'--quiet']
         subprocess.run(command,check=True,timeout=10)
@@ -138,7 +138,7 @@ for i,freq in enumerate([440,1700],1):
     path=lab/f'tone{i}.wav'
     with wave.open(str(path),'wb') as a:
         a.setparams((2,2,rate,0,'NONE','NONE'))
-        x=np.arange(rate*60)
+        x=np.arange(rate*110)
         a.writeframes(np.repeat(np.rint(8192*np.sin(x*(freq*2*np.pi/rate))).astype('<i2'),2).tobytes())
     filters=[source('Attenuate','gain_filter',settings={'db':-6.0},enabled=True)] if i==1 else []
     s=source(f'Tone{i}','ffmpeg_source',settings=dict(local_file=path.as_posix(),is_local_file=True,looping=True),mixers=1|(1<<i),volume=1.0,muted=False,filters=filters)
@@ -167,7 +167,7 @@ print('Portable OBS',proc.pid,out,flush=True)
 time.sleep(1)
 try:
     if not baseline:
-        print('test exit',proc.wait(65))
+        print('test exit',proc.wait(110))
         wins={}
     for _ in range(90):
         if not baseline: break
@@ -207,6 +207,7 @@ expected=['wav-24','mp3-128','mp3-96','mp3-160','mp3-192','mp3-256','mp3-320','w
 ok=[]
 groups={}
 for p in sorted(out.iterdir()):
+    if p.stem.count('_T')!=1 or p.suffix in ('.mka','.mp4'): continue
     group=groups.setdefault((p.stem[:-3],p.suffix),{})
     codec,quality=expected[len(groups)-1].split('-')
     quality=int(quality)
@@ -256,4 +257,63 @@ raw=np.fromfile(lab/'original.raw',dtype='<f4').reshape(3,48000)
 amps=np.abs(np.fft.rfft(raw[:,:rate],axis=1))[:,[440,1700]]*2/rate
 print("OBS concurrent output",amps)
 assert np.allclose(amps,[[.1253,.25],[.1253,0],[0,.25]],atol=.001,rtol=.04)
+def read_tracks(path,codec,ids):
+    import av
+    decoded=[]
+    with av.open(str(path)) as container:
+        streams=container.streams.audio
+        assert not container.streams.video
+        assert len(streams)==len(ids),(path,len(streams))
+        for stream,number in zip(streams,ids):
+            assert stream.codec_context.name.startswith(codec),(path,stream.codec_context.name)
+            assert stream.rate==rate and stream.channels==2
+            if path.suffix in ('.mka','.mp4'):
+                assert 'OBS T'+str(number) in stream.metadata.values(),stream.metadata
+    for i in range(len(ids)):
+        with av.open(str(path)) as src:
+            arrays=[]
+            for frame in src.decode(audio=i):
+                x=frame.to_ndarray()
+                x=x.T if frame.format.is_planar else x.reshape(-1,2)
+                if x.dtype.kind=='i':
+                    x=x.astype(float)/float(2**(x.dtype.itemsize*8-1))
+                arrays.append(x)
+            decoded.append(np.concatenate(arrays))
+    assert len(set(map(len,decoded)))==1
+    return np.column_stack(decoded)
+joined=[p for p in sorted(out.iterdir()) if p.stem.count('_T')!=1 or p.suffix in ('.mka','.mp4')]
+cases=[('mka','mp3','123'),('mp4','aac','123'),('wav','PCM_24','123'),('flac','PCM_24','123'),
+       ('mka','flac','23'),('mp3','mp3','0'),('mka','flac','123456'),('wav','PCM_16','123456'),
+       ('mka','mp3','123456'),('mp4','aac','123456')]
+assert len(joined)==len(cases),(len(joined),joined)
+for p,(ext,codec,ids) in zip(joined,cases):
+    assert p.suffix=='.'+ext
+    assert p.stem.endswith('_Mix' if ids=='0' else ''.join('_T'+i for i in ids))
+    if ext in ('wav','flac'):
+        assert sf.info(str(p)).subtype==codec
+        samples,hz=sf.read(str(p),always_2d=True)
+        assert hz==rate
+    else:
+        samples=read_tracks(p,codec,ids)
+    assert samples.shape[1]==2*len(ids) and len(samples)>rate*1.4
+    x=samples[rate//3:rate//3+rate,:]
+    amps=np.abs(np.fft.rfft(x,axis=0))[[440,1700],:]*2/rate
+    print('Single file',p.name,codec,samples.shape,p.stat().st_size,flush=True)
+    for i,number in enumerate(ids):
+        if ids=='0': target=[.25*10**(-6/20)/2,.125]
+        elif len(ids)==6:
+            target=[.25*10**(-12/20) if number in '146' else 0,.25 if number in '12356' else 0]
+        else:
+            target=[.25*10**(-6/20) if number in '12' else 0,.25 if number in '13' else 0]
+        for side in (0,1):
+            a=amps[:,2*i+side]
+            assert np.allclose(a,target,atol=.001,rtol=.055),(p,i,side,a,target)
+    if ids=='123' or len(ids)==6:
+        i,j=(2,4) if ids=='123' else (6,8)
+        residual=np.sqrt(np.mean((x[:,0]-x[:,i]-x[:,j])**2))
+        assert residual<(.01 if codec in ('mp3','aac') else .00005),(p,residual)
+    if codec=='mp3':
+        kbps=p.stat().st_size*8*rate/len(samples)/1000/len(ids)
+        assert abs(kbps/(128 if len(ids)==6 else 192)-1)<.08,kbps
+
 print('PASS')

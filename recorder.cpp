@@ -45,13 +45,17 @@ static QPushButton *advanced,*quick[6];
 static QString routingFile;
 static QPushButton *copyOnce;
 static unsigned manualMask=7;
-static QComboBox *preset;
+static QComboBox *preset,*storage;
 static QLabel *estimate;
 static constexpr Encoding formats[]={
     {Codec::MP3,96},{Codec::MP3,128},{Codec::MP3,160},{Codec::MP3,192},{Codec::MP3,256},{Codec::MP3,320},
-    {Codec::WAV,16},{Codec::WAV,24},{Codec::FLAC,16},{Codec::FLAC,24}
+    {Codec::WAV,16},{Codec::WAV,24},{Codec::FLAC,16},{Codec::FLAC,24},
+    {Codec::MP3,96,true},{Codec::MP3,128,true},{Codec::MP3,160,true},{Codec::MP3,192,true},
+    {Codec::MP3,256,true},{Codec::MP3,320,true},{Codec::FLAC,16,true},{Codec::FLAC,24,true},
+    {Codec::AAC,96},{Codec::AAC,128},{Codec::AAC,160},{Codec::AAC,192},{Codec::AAC,256},{Codec::AAC,320}
 };
-static Encoding encoding(){return formats[preset->currentIndex()];}
+static Storage mode(){return Storage(storage->currentIndex());}
+static Encoding encoding(){return formats[preset->currentData(Qt::UserRole+1).toInt()];}
 static QLineEdit *directory;
 static QLabel *status,*detail;
 static QPushButton *browse;
@@ -101,8 +105,39 @@ static QString trackList(unsigned mask){
     for(int i=0;i<6;++i) if(mask&(1<<i)) ids<<QString::number(i+1);
     return ids.join("、");
 }
+static unsigned countTracks(){
+    unsigned n=0;
+    for(auto box:checks) if(box->isChecked()) ++n;
+    return n;
+}
+static void refreshFormats(QString key){
+    const QSignalBlocker lock(preset);
+    const bool multi=mode()==Storage::Multi;
+    const bool many=countTracks()>4;
+    if(multi && (key.startsWith("mp3-") || (many && key.startsWith("flac-"))))
+        key="mka-"+key;
+    preset->clear();
+    for(const auto &enc:formats){
+        if(multi && !enc.container() && (enc.codec==Codec::MP3 || (many && enc.codec==Codec::FLAC))) continue;
+        auto ext=QString::fromWCharArray(enc.extension());
+        auto id=enc.mka?(enc.codec==Codec::MP3?"mka-mp3":"mka-flac"):ext;
+        auto label=enc.mka?(enc.codec==Codec::MP3?"MKA / MP3":"MKA / FLAC"):
+                   enc.codec==Codec::AAC?QString("MP4 / AAC"):ext.toUpper();
+        auto unit=enc.lossy()?"kbps":enc.codec==Codec::WAV?"bit PCM":"bit 無損";
+        preset->addItem(QString("%1  ·  %2 %3").arg(label).arg(enc.quality).arg(unit),
+                        id+"-"+QString::number(enc.quality));
+        preset->setItemData(preset->count()-1,int(&enc-formats),Qt::UserRole+1);
+    }
+    int idx=preset->findData(key);
+    preset->setCurrentIndex(idx>=0?idx:preset->findData(multi?"mka-mp3-192":"mp3-192"));
+}
+static void updateFormats(){
+    auto key=preset->currentData().toString();
+    if(mode()!=Storage::Multi && key.startsWith("mka-")) key=key.mid(4);
+    refreshFormats(key);
+}
 static QString summary(){
-    return QString("第 %1 軌  ·  %2").arg(trackList(selected()),preset->currentText());
+    return QString("第 %1 軌  ·  %2  ·  %3").arg(trackList(selected()),storage->currentText(),preset->currentText());
 }
 static void load(){
     char *path=obs_module_get_config_path(module,"settings.ini");
@@ -131,8 +166,9 @@ static void load(){
     wchar_t stored[32]{};
     const wchar_t *legacy=GetPrivateProfileIntW(L"Audio",L"MP3",1,ini.c_str())?L"mp3-320":L"wav-24";
     GetPrivateProfileStringW(L"Audio",L"Encoding",legacy,stored,32,ini.c_str());
-    int index=preset->findData(QString::fromWCharArray(stored));
-    preset->setCurrentIndex(index>=0?index:preset->findData(QString::fromWCharArray(legacy)));
+    auto layoutId=GetPrivateProfileIntW(L"Audio",L"Storage",0,ini.c_str());
+    storage->setCurrentIndex(layoutId<=2?int(layoutId):0);
+    refreshFormats(QString::fromWCharArray(stored));
 }
 static void save(){
     if(ini.empty()) return;
@@ -140,6 +176,7 @@ static void save(){
     if(!WritePrivateProfileStringW(L"Audio",L"Tracks",std::to_wstring(manualMask).c_str(),ini.c_str()) ||
        !WritePrivateProfileStringW(L"Audio",L"FollowRecording",follow->isChecked()?L"1":L"0",ini.c_str()) ||
        !WritePrivateProfileStringW(L"Audio",L"Independent",independent->isChecked()?L"1":L"0",ini.c_str()) ||
+       !WritePrivateProfileStringW(L"Audio",L"Storage",std::to_wstring(storage->currentIndex()).c_str(),ini.c_str()) ||
        !WritePrivateProfileStringW(L"Audio",L"Encoding",preset->currentData().toString().toStdWString().c_str(),ini.c_str()) ||
        !WritePrivateProfileStringW(L"Audio",L"MP3",encoding().codec==Codec::MP3?L"1":L"0",ini.c_str()) ||
        !WritePrivateProfileStringW(L"Audio",L"Directory",directory->text().toStdWString().c_str(),ini.c_str()))
@@ -159,13 +196,14 @@ static void controls(){
     for(auto box:checks) box->setEnabled(manual);
     browse->setEnabled(!active);
     preset->setEnabled(!active);
+    storage->setEnabled(!active);
     const auto enc=encoding();
     auto audio=obs_get_audio();
     if(enc.codec==Codec::FLAC) estimate->setText("無損壓縮，大小依內容而定");
     else if(enc.codec==Codec::WAV && !audio) estimate->setText("未壓縮立體聲");
     else {
-        double kbps=enc.codec==Codec::MP3?double(enc.quality):audio_output_get_sample_rate(audio)*enc.quality*2./1000.;
-        estimate->setText(QString("每軌約 %1 MB／小時").arg(kbps*.45,0,'f',1));
+        double kbps=enc.lossy()?double(enc.quality):audio_output_get_sample_rate(audio)*enc.quality*2./1000.;
+        estimate->setText(QString("共約 %1 MB／小時").arg(kbps*.45*(mode()==Storage::Mix?1:countTracks()),0,'f',1));
     }
     action->setEnabled(selected()!=0);
     action->setText(active?"停止並儲存":"開始錄音");
@@ -178,14 +216,27 @@ static void controls(){
     if(gear) gear->setToolTip("錄音設定\n"+summary());
 }
 static void changed(){
+    if(mode()==Storage::Multi && (preset->findData("flac-16")>=0)!=(countTracks()<=4))
+        updateFormats();
     controls();
     status->setText(selected()?summary():(follow->isChecked()?"無法取得錄影音軌，請手動選取。":"請至少選取一條音軌"));
     if(independent->isChecked()){
         auto routes=readRoutes(routingFile);
         auto empty=selected() & ~assigned(routes);
         detail->setText(empty?QString("第 %1 軌尚未分配來源。請開啟「錄音專用進階設定」。").arg(trackList(empty)):
-            QString("使用錄音專用混音，已載入 %1 個來源。每軌各存一個檔案。").arg(routes.size()));
+            QString("獨立混音，%1 個來源。").arg(routes.size()));
     }else detail->setText("直接錄下 OBS 各音軌的混音，使用 OBS 的音量和來源分配。");
+    if(selected()){
+        const auto enc=encoding();
+        QString hint;
+        if(mode()==Storage::Mix) hint="所選音軌等比例平均，合併後無法拆軌。";
+        else if(mode()==Storage::Multi){
+            hint=enc.container()?QString("一個檔案，%1 條獨立立體聲音軌。").arg(countTracks()):
+                QString("按軌號排列，共 %1 聲道，每兩聲道一組。").arg(2*countTracks());
+            if(countTracks()>4 && enc.codec==Codec::FLAC) hint+="超過四軌使用 MKA。";
+        }else hint=QString("每軌一檔，共 %1 個檔案。").arg(countTracks());
+        detail->setText(hint+" "+detail->text());
+    }
     save();
 }
 static void refreshTracks(){
@@ -214,9 +265,9 @@ static void finish(bool notify=true){
     controls();
     auto elapsed=clockText(first->frames.load()/first->rate);
     status->setText(error?QString("錄音中斷，請檢查儲存空間和音訊設定。"):
-        QString("已儲存 %1 個檔案  ·  %2").arg(result->tracks.size()).arg(elapsed));
+        QString("已儲存 %1 個檔案  ·  %2").arg(result->files.size()).arg(elapsed));
     detail->setText(silent?QString("第 %1 軌全程無訊號，請檢查靜音和音軌。").arg(trackList(silent)):
-        QString::fromStdWString(first->name).section("_T",0,0)+"  ·  "+summary());
+        QString::fromStdWString(result->files.front()->path.filename().wstring()));
     if(notify && (error || silent)) showPanel();
 }
 static void toggle(){
@@ -234,7 +285,7 @@ static void toggle(){
             detail->setText("請在「錄音專用進階設定」勾選來源要送往的音軌。"); return;
         }
         auto s=std::make_unique<Session>();
-        if(auto err=s->start(directory->text().toStdWString(),selected(),encoding(),custom)){
+        if(auto err=s->start(directory->text().toStdWString(),selected(),encoding(),custom,mode())){
             s.reset(); showPanel();
             QMessageBox::warning(panel,"無法開始錄音",QString::fromWCharArray(err)); return;
         }
@@ -331,19 +382,22 @@ static void setup(QWidget *parent){
     });
     layout->addWidget(tracks);
     auto format=new QGroupBox("檔案格式",panel);
-    auto formatRow=new QHBoxLayout(format);
+    auto formatRow=new QGridLayout(format);
+    storage=new QComboBox(format);
+    storage->setObjectName("audioStorage");
+    storage->setAccessibleName("儲存方式");
+    storage->addItems({"每軌一檔","單檔多軌","合併混音"});
+    formatRow->addWidget(new QLabel("儲存方式",format),0,0);
+    formatRow->addWidget(storage,0,1);
+    formatRow->addWidget(new QLabel("格式與音質",format),1,0);
     preset=new QComboBox(format);
     preset->setObjectName("audioEncoding");
     preset->setAccessibleName("檔案格式與音質");
     preset->setMaxVisibleItems(10);
-    for(auto enc:formats){
-        auto ext=QString::fromWCharArray(enc.extension());
-        auto unit=enc.codec==Codec::MP3?"kbps":enc.codec==Codec::WAV?"bit PCM":"bit 無損";
-        preset->addItem(QString("%1  ·  %2 %3").arg(ext.toUpper()).arg(enc.quality).arg(unit),
-                        ext+"-"+QString::number(enc.quality));
-    }
     estimate=new QLabel(format);
-    formatRow->addWidget(preset,1); formatRow->addWidget(estimate);
+    formatRow->addWidget(preset,1,1);
+    formatRow->addWidget(estimate,0,2,2,1);
+    formatRow->setColumnStretch(1,1);
     layout->addWidget(format);
     auto dirBox=new QGroupBox("儲存位置",panel);
     auto pathRow=new QHBoxLayout(dirBox);
@@ -373,6 +427,7 @@ static void setup(QWidget *parent){
     for(auto box:checks) QObject::connect(box,&QCheckBox::clicked,panel,[]{
         follow->setChecked(false); changed();
     });
+    QObject::connect(storage,&QComboBox::currentIndexChanged,panel,[]{updateFormats();changed();});
     QObject::connect(preset,&QComboBox::currentIndexChanged,panel,changed);
     QObject::connect(browse,&QPushButton::clicked,panel,[]{
         QScopedValueRollback<bool> guard(busy,true);
@@ -410,7 +465,7 @@ static void setup(QWidget *parent){
         blog(300,"[audio-take] Main controls ready: video=%d audio=%d",idx,column->indexOf(row));
     }else blog(200,"[audio-take] Controls unavailable; use Tools");
     changed();
-    blog(300,"[audio-take] Ready v6.1, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
+    blog(300,"[audio-take] Ready v6.2, track mask=%u, video=%u, follow=%d, manual=%d, independent=%d, sources=%zu, encoding=%s",
          selected(),recordingMask(),int(follow->isChecked()),int(quick[0]->isEnabled()),int(independent->isChecked()),
          currentInputs().size(),preset->currentData().toString().toUtf8().constData());
 }

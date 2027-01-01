@@ -8,7 +8,7 @@
 #include <vector>
 #pragma comment(lib,"version.lib")
 namespace fs=std::filesystem;
-static constexpr auto title=L"obs-audio-recorder 6.1.0";
+static constexpr auto title=L"obs-audio-recorder 6.2.0";
 static bool quiet=false;
 static int message(const wchar_t *s,int result=1){
     if(!quiet) MessageBoxW(nullptr,s,title,result?MB_ICONWARNING:MB_ICONINFORMATION);
@@ -54,8 +54,8 @@ static int pluginResource(const fs::path &root,bool &modern){
     auto uses=[&](const char *dll){
         return image.find(dll,0,strlen(dll)+1)!=std::string::npos && fs::is_regular_file(bin/dll);
     };
-    bool ff7=uses("avcodec-61.dll") && uses("avutil-59.dll");
-    bool ff8=uses("avcodec-62.dll") && uses("avutil-60.dll");
+    bool ff7=uses("avcodec-61.dll") && uses("avutil-59.dll") && fs::is_regular_file(bin/L"avformat-61.dll");
+    bool ff8=uses("avcodec-62.dll") && uses("avutil-60.dll") && fs::is_regular_file(bin/L"avformat-62.dll");
     return ff7==ff8?0:ff8?102:101;
 }
 static bool matches(const fs::path &path,const char*data,DWORD n){

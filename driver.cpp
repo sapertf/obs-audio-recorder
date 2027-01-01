@@ -152,7 +152,26 @@ static void test(){
             if(!choose(extra[index++]) || mask()!=1 || !click("audioTakeAction")) return fail("extra encoding");
             --step; delay=1650; break;
         }
-        if(!choose("wav-24") || !click("quick3")) return fail("wav");
+        auto storage=host->findChild<QComboBox*>("audioStorage");
+        if(!storage || !storage->isEnabled()) return fail("storage unavailable");
+        static int joined=0;
+        const QStringList multi={"mka-mp3-192","mp4-192","wav-24","flac-24","mka-flac-16","mp3-192"};
+        if(joined<multi.size()){
+            if(!joined){
+                if(!click("quick3") || !click("independentMix") || !choose("mp3-192")) return fail("OBS mode");
+                storage->setCurrentIndex(1);
+                if(combo()->currentData()!="mka-mp3-192" || combo()->findData("mp3-192")>=0)
+                    return fail("MP3 mapping");
+                dialog->grab().save(dest+"/multi.png");
+            }
+            if(joined==4 && !click("audioTrack1")) return fail("sparse");
+            if(joined==5) storage->setCurrentIndex(2);
+            if(!choose(multi[joined++]) || !click("audioTakeAction") || storage->isEnabled())
+                return fail("single file");
+            --step; delay=1730;break;
+        }
+        storage->setCurrentIndex(0);
+        if(!click("independentMix") || !choose("wav-24") || !click("quick3")) return fail("wav");
         for(int i:{1,3}) if(!click(QString("audioTrack%1").arg(i))) return fail("toggle off");
         if(!click("audioTrack2") || button("audioTakeToggle")->isEnabled()) return fail("empty mask");
         for(int i=1;i<=6;++i) if(!click(QString("quick%1").arg(i)) || mask()!=((1u<<i)-1)) return fail("quick select");
@@ -172,6 +191,20 @@ static void test(){
         if(!click("audioAdvanced") || !edited) return fail("private mixer");
         for(auto &r:currentInputs())
             if(r.db!=0 || r.tracks!=(r.name=="Tone1"?3u:5u)) return fail("OBS source changed");
+        storage->setCurrentIndex(1);
+        if(combo()->findData("flac-24")>=0 || !choose("mka-flac-24") || !click("audioTakeAction")) return fail("six FLAC");
+        delay=1790;break;
+    }
+    case 5:{
+        static int idx=0;
+        if(!click("audioTakeAction")) return fail("six stop");
+        const QStringList more={"wav-16","mka-mp3-128","mp4-128"};
+        if(idx<more.size()){
+            if(!choose(more[idx++]) || !click("audioTakeAction")) return fail("six joined");
+            --step;delay=1740;break;
+        }
+        host->findChild<QComboBox*>("audioStorage")->setCurrentIndex(0);
+        if(!choose("wav-24")) return fail("return to separate");
         for(size_t i=0;i<3;++i) if(!audio_output_connect(obs_get_audio(),i,nullptr,probe,nullptr)) return fail("probe");
         dialog->close();
         if(!click("audioTakeToggle")) return fail("six start");

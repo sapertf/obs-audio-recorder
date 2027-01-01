@@ -176,7 +176,7 @@ struct PrivateMix {
                         for(unsigned i=0;i<n;++i) b.ch[c][i]+=temp.ch[c][i];
                 }
             }
-            for(auto &t:sink.tracks){++t->head;SetEvent(t->wake);}
+            sink.commit();
             cursor+=n;
         }
     }

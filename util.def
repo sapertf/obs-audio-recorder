@@ -3,3 +3,9 @@ av_frame_alloc
 av_frame_free
 av_frame_get_buffer
 av_frame_make_writable
+av_malloc
+av_free
+av_freep
+av_dict_set
+av_dict_free
+av_channel_layout_default

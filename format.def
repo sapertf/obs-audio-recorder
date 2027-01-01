@@ -1,0 +1,10 @@
+EXPORTS
+avformat_alloc_output_context2
+avformat_new_stream
+avformat_write_header
+av_interleaved_write_frame
+av_write_trailer
+avformat_free_context
+avio_alloc_context
+avio_context_free
+avio_flush

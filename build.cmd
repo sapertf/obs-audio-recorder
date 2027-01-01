@@ -16,8 +16,9 @@ goto installer
 copy /y ..\avconfig.h %1\libavutil\avconfig.h >nul || exit /b 1
 (echo LIBRARY avcodec-%2.dll& type ..\codec.def) >codec.def
 (echo LIBRARY avutil-%3.dll& type ..\util.def) >util.def
-for %%L in (codec util) do lib /nologo /machine:x64 /def:%%L.def /out:%%L.lib || exit /b 1
-cl %FLAGS% /external:I%1 ..\recorder.cpp codec.lib util.lib %LIBS% /link /out:%4.dll /DYNAMICBASE /NXCOMPAT /OPT:REF,ICF /INCREMENTAL:NO /DEBUG:NONE /Brepro || exit /b 1
+(echo LIBRARY avformat-%2.dll& type ..\format.def) >format.def
+for %%L in (codec util format) do lib /nologo /machine:x64 /def:%%L.def /out:%%L.lib || exit /b 1
+cl %FLAGS% /external:I%1 ..\recorder.cpp codec.lib util.lib format.lib %LIBS% /link /out:%4.dll /DYNAMICBASE /NXCOMPAT /OPT:REF,ICF /INCREMENTAL:NO /DEBUG:NONE /Brepro || exit /b 1
 exit /b 0
 
 :installer
